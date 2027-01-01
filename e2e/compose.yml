@@ -1,0 +1,20 @@
+# Added on top of docker-compose.yml by e2e/run.sh. Puts stand-ins behind the real host names.
+# Paths start at the project folder.
+services:
+  mock:
+    image: python:3.13-slim
+    command: [python, /e2e/mock.py]
+    volumes: ["./e2e:/e2e:ro", "./e2e/tmp:/certs:ro"]
+    ports: ["127.0.0.1:58080:8080"]
+    networks:
+      default:
+        aliases: [api.deepseek.com, api.telegram.org, api.hubapi.com]
+  service:
+    environment: { SSL_CERT_FILE: /certs/ca.pem }
+    volumes: ["./e2e/tmp:/certs:ro"]
+    depends_on: [mock]
+  n8n:
+    environment: { NODE_EXTRA_CA_CERTS: /certs/ca.pem }
+    volumes: ["./e2e/tmp:/certs:ro"]
+  n8n-setup:
+    volumes: ["./e2e/tmp/n8n:/setup:ro"]

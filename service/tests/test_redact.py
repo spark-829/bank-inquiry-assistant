@@ -1,0 +1,82 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from app.redact import redact
+
+MESSAGES = [json.loads(line) for line in
+            (Path(__file__).parents[2] / "data/practice_messages.jsonl").read_text("utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("text, secret", [
+    ("My card 4111 1111 1111 1111 was declined", "1111"),
+    ("card 4111-1111-1111-1111", "1111"),
+    ("card 4111.1111.1111.1111", "1111"),
+    ("card 4111\n1111\n1111\n1111", "1111"),
+    ("card 4111 - 1111 - 1111 - 1111", "1111"),
+    ("card 4111\u200b1111\u200b1111\u200b1111", "1111"),
+    ("card ４１１１１１１１１１１１１１１１", "1111"),
+    ("card 4111111111111112 with a typo", "1111"),
+    ("amex 378282246310005", "3782"),
+    ("two cards 4111111111111111 5555555555554444", "4444"),
+    ("x4111111111111111x", "1111"),
+    ("PHP 4111111111111111", "1111"),
+    ("my pin is 1234", "1234"),
+    ("1234 is my PIN", "1234"),
+    ("PIN:1234", "1234"),
+    ("pin1234", "1234"),
+    ("OTP482913", "482913"),
+    ("MPIN ko 7391", "7391"),
+    ("the one-time code was 482 913", "482 913"),
+    ("the code is 4-8-2-9-1-3", "4-8-2"),
+    ("code 4 8 2 9 1 3", "4 8 2"),
+    ("yung OTP ko po ay 482913", "482913"),
+    ("They called and I said 482913", "482913"),
+    ("G-482913", "482913"),
+    ("cvv 123 exp 12/28", "123"),
+    ("my otp is four eight two nine one three", "four eight"),
+    ("my password is Sunshine88!", "Sunshine88"),
+    ("password: hunter2", "hunter2"),
+    ("password = correcthorse", "correcthorse"),
+])
+def test_secret_is_hidden(text, secret):
+    safe, counts = redact(text)
+    assert secret not in safe
+    assert "HIDDEN]" in safe and sum(counts.values()) >= 1
+
+
+@pytest.mark.parametrize("text", [
+    "My transfer TXN-94SJN9Y4 of PHP 2,010.97 is pending",
+    "Ref TXN-48291312 for ₱150000",
+    "I sent 150000 pesos on 2026-12-28",
+    "I paid 482913 PHP",
+    "My password is not working",
+    "The OTP is wrong and my passcode is always rejected",
+    "I paid PHP 1,500.00 but the code never came",
+    "The OTP for my PHP 482,913.00 transfer on December 28, 2026 never came",
+    "card ending 1111",
+    "I pressed resend five times",
+])
+def test_useful_details_stay(text):
+    assert redact(text) == (text, {})
+
+
+def test_every_practice_message():
+    for row in MESSAGES:
+        safe, _ = redact(row["message"])
+        for secret in ("4111", "482913", "7391"):
+            assert secret not in safe, row["id"]
+        if row["transaction_ref"]:
+            assert row["transaction_ref"] in safe
+
+
+def test_hiding_twice_changes_nothing():
+    once, _ = redact("pin is 1234, card 4111 1111 1111 1111, password is abc123")
+    assert redact(once) == (once, {})
+
+
+def test_huge_and_odd_input_is_fast():
+    for text in ["1 " * 50_000, "a" * 100_000, "password is " * 8_000, "one two " * 12_000, "₱1 " * 30_000,
+                 "\ue000\ue001", "TXN-" * 20_000]:
+        redact(text)

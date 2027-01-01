@@ -1,0 +1,38 @@
+name: Tests
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: inquiry_test }
+        ports: ["55432:5432"]
+        options: --health-cmd "pg_isready -d inquiry_test" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13", cache: pip, cache-dependency-path: service/requirements*.txt }
+      - run: pip install -r service/requirements-dev.txt pip-audit
+      - run: python -m pytest -q service/tests
+      - name: Seed files match the generator
+        run: python db/seed/generate.py && git diff --exit-code db/seed
+      - name: Known security holes in the Python packages
+        run: pip-audit -r service/requirements.txt
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Look for keys in every commit
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.24.3 git /repo --redact --no-banner
+  full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Whole stack with stand-ins for DeepSeek, Telegram and HubSpot
+        run: ./e2e/run.sh

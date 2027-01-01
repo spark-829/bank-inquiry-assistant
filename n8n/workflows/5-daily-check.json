@@ -1,0 +1,269 @@
+{
+  "id": "inquiry5Daily000",
+  "name": "5. Daily check",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000032",
+      "name": "Every day at 8 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://service:8000/daily-check",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000033",
+      "name": "What to look for",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "inquiryService01",
+          "name": "Inquiry service"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/objects/2026-03/tickets/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000034",
+      "name": "List tickets in HubSpot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "inquiryHubSpot01",
+          "name": "HubSpot service key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://service:8000/daily-check",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ total: $json.total, results: $json.results }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000035",
+      "name": "Compare with our records",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        680,
+        -80
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "inquiryService01",
+          "name": "Inquiry service"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://service:8000/daily-check",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ error: String($json.error?.message ?? $json.error ?? 'unknown').slice(0, 1000) }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000036",
+      "name": "Report without HubSpot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        680,
+        120
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "inquiryService01",
+          "name": "Inquiry service"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "00000000-0000-4000-8000-000000000037",
+      "name": "Send the report",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.3,
+      "position": [
+        920,
+        0
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "inquiryTelegram1",
+          "name": "Telegram bot"
+        }
+      },
+      "webhookId": "5f0c7c1e-6a50-4f0e-9a51-0d1f6b3c1a05",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "content": "Checks that HubSpot and our database agree, and that the audit log was not changed.\nIf no report arrives by 8:05, something is down.",
+        "width": 460,
+        "height": 160
+      },
+      "id": "00000000-0000-4000-8000-000000000038",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -200
+      ]
+    }
+  ],
+  "connections": {
+    "Every day at 8 AM": {
+      "main": [
+        [
+          {
+            "node": "What to look for",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "What to look for": {
+      "main": [
+        [
+          {
+            "node": "List tickets in HubSpot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List tickets in HubSpot": {
+      "main": [
+        [
+          {
+            "node": "Compare with our records",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report without HubSpot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare with our records": {
+      "main": [
+        [
+          {
+            "node": "Send the report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report without HubSpot": {
+      "main": [
+        [
+          {
+            "node": "Send the report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {}
+}
