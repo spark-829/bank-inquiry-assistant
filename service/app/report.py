@@ -42,9 +42,11 @@ def _compare(total: int | None, tickets: list[dict]) -> list[str]:
 def _missing_log_rows() -> list[str]:
     """The chain alone can't show that the newest rows were deleted. These two checks can."""
     problems = []
-    mark = db.one("select step_id, hash from audit_marks order by id desc limit 1")
-    if mark and not db.one("select 1 as same from step_log where id = %s and hash = %s", mark["step_id"], mark["hash"]):
-        problems.append(f"Audit log entry {mark['step_id']} was there at the last check and is now gone or different")
+    # Every mark is compared each time, so the alarm stays on until the database owner has looked into it.
+    gone = db.many("""select k.step_id from audit_marks k where not exists (
+        select 1 from step_log s where s.id = k.step_id and s.hash = k.hash) order by k.id""")
+    if gone:
+        problems.append(f"Audit log entry {gone[0]['step_id']} was there at an earlier check and is now gone or different")
     unlogged = db.one("""
         select count(*) as n from messages m where not exists (
             select 1 from step_log s where s.message_id = m.id and s.step = 'hide_and_save')

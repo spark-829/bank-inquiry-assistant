@@ -1,6 +1,7 @@
 """Every database query in one place."""
 import hashlib
 import re
+import time
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -24,8 +25,8 @@ def many(sql: str, *args) -> list[dict]:
         return conn.execute(sql, args).fetchall()
 
 
-def save_message(channel: str, name: str, email: str, body: str, hidden: dict) -> tuple[str, bool]:
-    """Saves a message. Returns its id, and False if this person already sent the same text in the last day."""
+def save_message(channel: str, name: str, email: str, body: str, hidden: dict, started: float) -> str:
+    """Saves a message. Returns its id, or the earlier id if this person sent the same text in the last day."""
     words = re.sub(r"\s+", " ", body).strip().lower()
     key = hashlib.sha256("\n".join([channel, email.lower(), words]).encode()).hexdigest()
     with pool.connection() as conn, conn.transaction():
@@ -37,7 +38,11 @@ def save_message(channel: str, name: str, email: str, body: str, hidden: dict) -
             "insert into messages (dedupe_key, channel, sender_name, sender_email, body_redacted, hidden) "
             "values (%s, %s, %s, %s, %s, %s) returning id",
             [key, channel, name, email, body, Jsonb(hidden)]).fetchone()
-    return str((old or new)["id"]), old is None
+        # Logged together with the message, so a crash can't leave a message with no log entry.
+        conn.execute("insert into step_log (message_id, step, status, duration_ms) values (%s, %s, 'ok', %s)",
+                     [(old or new)["id"], "repeat_ignored" if old else "hide_and_save",
+                      int((time.monotonic() - started) * 1000)])
+    return str((old or new)["id"])
 
 
 def find_transaction(ref: str | None) -> dict | None:

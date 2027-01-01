@@ -282,7 +282,7 @@ def test_sweep_finds_stuck_messages_urgent_first(client, admin, fake_ai):
 
 def test_one_bad_message_does_not_stop_the_sweep(client, admin, fake_ai, monkeypatch):
     for name in ("a", "b"):
-        db.save_message("web_form", name, f"{name}@example.com", name, {})
+        db.save_message("web_form", name, f"{name}@example.com", name, {}, time.monotonic())
     admin.execute("update messages set created_at = now() - interval '10 minutes'")
     real = main.extract
     monkeypatch.setattr(main, "extract", lambda text: 1 / 0 if text == "a" else real(text))
@@ -290,7 +290,7 @@ def test_one_bad_message_does_not_stop_the_sweep(client, admin, fake_ai, monkeyp
 
 
 def test_sweep_sorts_a_message_the_service_dropped_halfway(client, admin, fake_ai):
-    db.save_message("web_form", "A", "a@example.com", "my phone was stolen", {})
+    db.save_message("web_form", "A", "a@example.com", "my phone was stolen", {}, time.monotonic())
     assert client.post("/sweep").json() == [] and count(admin, "extractions") == 0
     admin.execute("update messages set created_at = now() - interval '10 minutes'")
     assert [r["next"] for r in client.post("/sweep").json()] == ["ask"]
@@ -427,7 +427,8 @@ def test_deleting_the_newest_log_rows_is_noticed(client, admin, fake_ai):
     assert "no log entry" in check(client, [ticket])["text"]
     client.post("/daily-check", json={"total": 0})
     admin.execute("delete from step_log where id >= (select max(id) from step_log)")
-    assert "gone or different" in check(client, [ticket])["text"]
+    for _ in range(3):  # one lost Telegram message must not hide it, so the alarm stays on
+        assert "gone or different" in check(client, [ticket])["text"]
 
 
 def test_audit_log_stays_whole_under_load(client, admin):

@@ -70,10 +70,7 @@ def receive(inquiry: Inquiry) -> str:
     if db.one("select count(*) as n from messages where created_at > now() - interval '1 hour'"
               )["n"] >= config.MAX_MESSAGES_PER_HOUR:
         raise HTTPException(429, "too many messages this hour")
-    message_id, new = db.save_message(inquiry.channel, name[:200], inquiry.email,
-                                      body.strip()[:MAX_SAVED_CHARS], hidden)
-    db.log_step(message_id, "hide_and_save" if new else "repeat_ignored", duration_ms=_ms(start))
-    return message_id
+    return db.save_message(inquiry.channel, name[:200], inquiry.email, body.strip()[:MAX_SAVED_CHARS], hidden, start)
 
 
 @app.get("/form")
@@ -97,7 +94,7 @@ async def send_form(request: Request, later: BackgroundTasks) -> HTMLResponse:
     except HTTPException as e:
         if e.status_code == 429:
             return pages.problem("We are getting too many messages right now. Please try again in an hour.", 429)
-        return pages.problem("Please fill in your name, email and message.", 422)
+        return pages.problem("Please check your name, email and message.", 422)
     except ValueError:  # includes pydantic's ValidationError
         return pages.problem("Please check your name, email and message.", 422)
     later.add_task(wake_n8n, message_id)

@@ -38,7 +38,7 @@ Everything listens on `127.0.0.1`, so other computers can't reach it.
 
 Each row's fingerprint is made from its own contents and the previous row's fingerprint. Change or delete a row and the next one no longer fits.
 
-Deleting the newest rows leaves nothing after them to compare with. So each daily check writes down the last row it saw, and the next check looks for it. It also looks for messages and approvals that have no log row.
+Deleting the newest rows leaves nothing after them to compare with. So each daily check writes down the last row it saw, and every later check looks for all of those rows. The alarm stays on each day until the database owner has looked into it and removed that mark from `audit_marks`. It also looks for messages and approvals that have no log row.
 
 Someone who controls the whole database could still rewrite all of it. That is why the morning report sends the number of entries and the latest fingerprint to Telegram, where the database owner can't edit them. Comparing them is done by eye for now.
 
