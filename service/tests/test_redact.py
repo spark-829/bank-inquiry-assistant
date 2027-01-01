@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,30 @@ MESSAGES = [json.loads(line) for line in
     ("my password is Sunshine88!", "Sunshine88"),
     ("password: hunter2", "hunter2"),
     ("password = correcthorse", "correcthorse"),
+    # Found by the independent review.
+    ("My OTP 482913 PHP 5000 was taken", "482913"),
+    ("OTP 482,913", "482,913"),
+    ("482,913 is the OTP", "482,913"),
+    ("PIN ko 1234 pesos", "1234"),
+    ("my pincode is 1234", "1234"),
+    ("P.I.N. 1234", "1234"),
+    ("PIN ko uno dos tres kwatro", "uno dos"),
+    ("binigay ko yung number na tinext nila, 4829", "4829"),
+    ("my password Sunshine88", "Sunshine88"),
+    ("password ko Sunshine88!", "Sunshine88"),
+    ("my password is now Sunshine88", "Sunshine88"),
+    ("my password is: Sunshine88", "Sunshine88"),
+    ("the password I gave them was Sunshine88", "Sunshine88"),
+    ("pass: hunter2", "hunter2"),
+    ("pw: hunter2", "hunter2"),
+    ("card 4111, 1111, 1111, 1111", "1111"),
+    ("card 4111/1111/1111/1111", "1111"),
+    ("card 4111_1111_1111_1111", "1111"),
+    ("card 4111*1111*1111*1111", "1111"),
+    ("card 4111    1111    1111    1111", "1111"),
+    ("card " + "".join(d + "\ufe0f\u20e3" for d in "4111111111111111"), "1\ufe0f"),
+    ("card 4111\u202c1111\u202c1111\u202c1111", "1111"),
+    ("last three digits on the back, 123", "123"),
 ])
 def test_secret_is_hidden(text, secret):
     safe, counts = redact(text)
@@ -57,6 +82,12 @@ def test_secret_is_hidden(text, secret):
     "The OTP for my PHP 482,913.00 transfer on December 28, 2026 never came",
     "card ending 1111",
     "I pressed resend five times",
+    "I paid 1500.00 2026-12-28",
+    "Call me at 0917 123 4567 or 0918 234 5678",
+    "My OTP is delayed, call +63 917 123 4567",
+    "I sent 150,000 yesterday",
+    "I forgot my password and my email is ana@example.com",
+    "My passcode is always rejected since December 28, 2026",
 ])
 def test_useful_details_stay(text):
     assert redact(text) == (text, {})
@@ -78,5 +109,8 @@ def test_hiding_twice_changes_nothing():
 
 def test_huge_and_odd_input_is_fast():
     for text in ["1 " * 50_000, "a" * 100_000, "password is " * 8_000, "one two " * 12_000, "₱1 " * 30_000,
-                 "\ue000\ue001", "TXN-" * 20_000]:
+                 "\ue000\ue001", "TXN-" * 20_000, "pin " * 25_000, "password a " * 9_000, "one " * 25_000,
+                 "1,1 " * 25_000, "password " + "- " * 40_000, "0917 " * 20_000]:
+        start = time.monotonic()
         redact(text)
+        assert time.monotonic() - start < 2, text[:12]

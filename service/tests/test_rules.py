@@ -55,6 +55,7 @@ def test_customer_text_cannot_format_or_fake_the_card():
     text = cards.approval_text(ROW, None)
     assert "A\\_b\\*" in text and "a\\_b@example.com" in text
     assert "│ 🔴 URGENT | card \\[x](http://evil)" in text
+    assert "can’t ＆ ‹b›" in cards.approval_text(ROW | {"summary": "can't & <b>"}, None)
     assert text.startswith("🟠 Soon")
 
 
@@ -63,7 +64,8 @@ def test_long_message_fits_in_telegram(body):
     # Telegram allows 4,096 characters, counted after the backslashes are removed.
     row = ROW | {"body_redacted": body, "summary": "_" * 400, "missing_info": ["_" * 120] * 10,
                  "sender_name": "_" * 200}
-    assert len(cards.approval_text(row, None).replace("\\", "")) < 4096
+    text = cards.approval_text(row, None)
+    assert len(text.replace("\\", "")) < 4096 and ("(cut)" in text or "more lines" in text)
 
 
 def test_known_contact_is_not_renamed():

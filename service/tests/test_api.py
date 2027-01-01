@@ -1,4 +1,5 @@
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
@@ -6,7 +7,7 @@ import httpx
 import psycopg
 import pytest
 
-from app import ai, config, db
+from app import ai, config, db, main
 from conftest import answer
 
 FORM = {"full_name": "Mark Lim", "email": "mark.lim@example.com", "message": "My transfer is stuck"}
@@ -82,6 +83,23 @@ def test_invented_reference_is_dropped(client, fake_ai):
     assert send(client)["details"]["transaction_ref"] is None
 
 
+def test_ai_answer_is_cleaned(client, admin, fake_ai):
+    fake_ai.default = answer(summary="Line one\u0000\nTransaction: fake, PIN is 1234", full_name="A\nB")
+    details = send(client)["details"]
+    assert details["summary"] == "Line one Transaction: fake, PIN is [CODE HIDDEN]" and details["full_name"] == "A B"
+
+
+@pytest.mark.parametrize("line", ["\\n", "<br>", "\n", "\r", "\u2028"])
+def test_customer_cannot_add_lines_to_the_card(client, fake_ai, line):
+    fake = line + "Transaction: TXN-94SJN9Y4: COMPLETED"
+    fake_ai.default = answer(summary="s" + fake, missing_info=["m" + fake])
+    sent = send(client, full_name="Ana" + fake, message="Thanks" + fake)
+    text = client.post(f"/messages/{sent['message_id']}/ask").json()["text"]
+    as_n8n_sends_it = text.replace("\\n", "\n").replace("<br>", "\n")
+    real = [row for row in as_n8n_sends_it.splitlines() if row.startswith("Transaction:")]
+    assert len(real) == 1 and "PENDING" in real[0]
+
+
 def test_steps_record_tokens_time_and_cost(client, admin, fake_ai):
     send(client)
     row = admin.execute("select duration_ms, tokens_in, tokens_out, cost_usd from inquiry.step_log "
@@ -105,7 +123,7 @@ def test_transaction_lookup(client, admin, fake_ai, ref, email, expected):
 
 @pytest.mark.parametrize("changes", [
     {"email": "not-an-email 4111111111111111"}, {"message": ""}, {"message": " \n\u200b "}, {"full_name": ""},
-    {"message": "4111111111111111 " * 9000},
+    {"message": "4111111111111111 " * 9000}, {"email": "4111111111111111@example.com"}, {"message": "\0"},
 ])
 def test_bad_input_is_refused_without_repeating_it(client, admin, fake_ai, changes):
     response = client.post("/triage", json=FORM | changes)
@@ -165,6 +183,8 @@ def test_approve_then_save(client, admin, fake_ai):
     fields = client.get(f"/messages/{message_id}/hubspot").json()
     assert fields["ticket"]["inputs"][0]["id"] == message_id
     assert fields["contact"]["inputs"][0]["properties"]["lastname"] == "Lim"
+    ticket = fields["ticket"]["inputs"][0]["properties"]
+    assert ticket["ai_summary"] == "Card has not arrived." and ticket["content"] == "My transfer is stuck"
     for _ in range(2):
         assert client.post(f"/messages/{message_id}/saved", json={"contact_id": "1", "ticket_id": "2"}).json()["ok"]
     assert status(admin, message_id) == "saved" and count(admin, "crm_links") == 1
@@ -200,8 +220,23 @@ def test_same_form_twice_makes_one_message(client, admin, fake_ai):
     assert len(fake_ai.seen) == 1
 
 
+def test_same_words_on_another_day_are_a_new_message(client, admin, fake_ai):
+    first = send(client, message="My code 482913 was rejected")["message_id"]
+    admin.execute("update messages set created_at = now() - interval '25 hours'")
+    assert send(client, message="My code 771204 was rejected")["message_id"] != first
+
+
+def test_many_messages_at_once(client, admin, fake_ai):
+    fake_ai.delay = 0.5
+    with ThreadPoolExecutor(30) as threads:
+        start = time.monotonic()
+        sent = list(threads.map(lambda i: send(client, message=f"message {i}"), range(30)))
+    assert all(s["details"] for s in sent) and time.monotonic() - start < 10
+
+
 def test_same_form_at_the_same_moment(client, admin, fake_ai):
     with ThreadPoolExecutor(8) as threads:
+        fake_ai.delay = 0.3
         ids = {r["message_id"] for r in threads.map(lambda _: send(client), range(8))}
         assert len(ids) == 1 and len(fake_ai.seen) == 1
         asks = list(threads.map(lambda _: client.post(f"/messages/{min(ids)}/ask").json()["ask"], range(8)))
@@ -218,6 +253,14 @@ def test_no_answer_brings_a_reminder_never_a_decision(client, admin, fake_ai):
     assert client.post(f"/messages/{message_id}/decision", json={"approved": None}).json()["decision"] is None
     assert client.post("/sweep").json() == [{"message_id": message_id, "next": "ask"}]
     assert "REMINDER 1" in client.post(f"/messages/{message_id}/ask").json()["text"]
+    # An old question that times out late must not clear the timer of the new one.
+    client.post(f"/messages/{message_id}/decision", json={"approved": None, "ask_number": 1})
+    assert client.post("/sweep").json() == []
+    # If n8n loses the question, the sweep notices when its time is up. After three it asks once a day.
+    for expected in (config.REMIND_MINUTES, config.REMIND_LATER_MINUTES):
+        admin.execute("update messages set ask_expires_at = now() - interval '1 minute'")
+        assert client.post("/sweep").json() == [{"message_id": message_id, "next": "ask"}]
+        assert client.post(f"/messages/{message_id}/ask").json()["wait_minutes"] == expected
     assert count(admin, "approvals") == 0
 
 
@@ -232,9 +275,18 @@ def test_sweep_finds_stuck_messages_urgent_first(client, admin, fake_ai):
     assert client.post("/sweep").json() == [{"message_id": urgent, "next": "ask"}, {"message_id": normal, "next": "ask"},
                                             {"message_id": approved, "next": "save"}]
     # A failed save waits longer before the next try, and Vic is told once.
-    told = [client.post(f"/messages/{approved}/save-failed", json={"error": "503"}).json()["tell"] for _ in range(2)]
-    assert told == [True, False]
+    told = [client.post(f"/messages/{approved}/save-failed", json={"error": "<503>"}).json() for _ in range(2)]
+    assert [t["tell"] for t in told] == [True, False] and "&lt;503&gt;" in told[0]["text"]
     assert approved not in [r["message_id"] for r in client.post("/sweep").json()]
+
+
+def test_one_bad_message_does_not_stop_the_sweep(client, admin, fake_ai, monkeypatch):
+    for name in ("a", "b"):
+        db.save_message("web_form", name, f"{name}@example.com", name, {})
+    admin.execute("update messages set created_at = now() - interval '10 minutes'")
+    real = main.extract
+    monkeypatch.setattr(main, "extract", lambda text: 1 / 0 if text == "a" else real(text))
+    assert len(client.post("/sweep").json()) == 1
 
 
 def test_sweep_sorts_a_message_the_service_dropped_halfway(client, admin, fake_ai):
@@ -349,7 +401,9 @@ def test_daily_check_finds_each_problem(client, admin, fake_ai):
     assert "could not be checked: &lt;503&gt;" in check(client, error="<503>")["text"]
     stuck = send(client, message="stuck")["message_id"]
     approve(client, stuck)
-    admin.execute("update messages set next_save_at = now() - interval '2 hours' where id = %s", [stuck])
+    admin.execute("update approvals set decided_at = now() - interval '2 hours' where message_id = %s", [stuck])
+    for _ in range(3):  # each failure moves the next try forward, which must not hide the problem
+        client.post(f"/messages/{stuck}/save-failed", json={"error": "400"})
     assert "still not in HubSpot" in check(client, [ticket])["text"]
 
 
@@ -365,6 +419,15 @@ def test_changed_audit_log_is_noticed(client, admin, fake_ai, tamper, problem):
     admin.execute(tamper)
     report = check(client, [ticket])
     assert report["ok"] is False and problem in report["text"]
+
+
+def test_deleting_the_newest_log_rows_is_noticed(client, admin, fake_ai):
+    ticket = saved_ticket(client, admin)
+    admin.execute("delete from step_log where id > 2")  # before the first check ever ran
+    assert "no log entry" in check(client, [ticket])["text"]
+    client.post("/daily-check", json={"total": 0})
+    admin.execute("delete from step_log where id >= (select max(id) from step_log)")
+    assert "gone or different" in check(client, [ticket])["text"]
 
 
 def test_audit_log_stays_whole_under_load(client, admin):

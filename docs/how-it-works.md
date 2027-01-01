@@ -6,7 +6,7 @@ Written to be read in five minutes.
 
 The customer fills in the form. Before anything is saved, `redact.py` looks for card numbers, PINs, one-time codes and passwords and replaces them with text like `[CODE HIDDEN]`. This is plain code, not AI, so it gives the same result every time.
 
-It hides too much on purpose. If someone writes "they asked for my OTP and I sent 1500", the 1500 disappears too. An approver can live without an amount. A leaked code can empty an account.
+It hides too much on purpose. If someone writes "they asked for my OTP and I sent 1500", the 1500 disappears too, unless they write "PHP 1500". An approver can live without an amount. A leaked code can empty an account.
 
 The safe text is saved, and n8n is told the message id. n8n never receives the customer's original text. The first design used n8n's own form, but a test found the typed card number inside n8n's database file, so the form moved.
 
@@ -37,9 +37,9 @@ Every ticket carries the message id in a field that HubSpot keeps unique. Sendin
 |---|---|
 | The AI is down or answers nonsense | The message goes to a person, unsorted |
 | Telegram is down | Asked again within 5 minutes of it coming back |
-| HubSpot is down | The approval is kept. Retries wait 5, 10, 20 minutes and so on. The approver gets one warning |
+| HubSpot is down | The approval is kept. Retries wait 5, 10, 20 minutes and so on. The approver gets one warning, and the daily check lists it until it is saved |
 | n8n is down | The form still works. Messages wait in the database |
-| The same form is sent twice | One message, one Telegram question, one ticket |
+| The same form is sent twice in a day | One message, one Telegram question, one ticket |
 
 ## Words worth knowing
 

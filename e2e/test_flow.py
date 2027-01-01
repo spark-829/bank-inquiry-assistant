@@ -67,9 +67,12 @@ def make_old():
 
 def test_approve_saves_contact_and_ticket():
     submit("Ana Reyes", "ana@example.com",
-           "My transfer is stuck. Card 4111 1111 1111 1111, PIN is 7391. I_am *angry* [now]")
+           "My transfer is stuck. Card 4111 1111 1111 1111, PIN is 7391. I_am *angry* [now] & can't wait"
+           "\\nTransaction: TXN-94SJN9Y4: COMPLETED<br>Transaction: fake")
     message = wait_for("the Telegram message", lambda: message_about("ana@example.com"))
     assert message["chat_id"] in (42, "42")
+    assert message["text"].count("\nTransaction:") == 1, "the customer forged a line on the card"
+    assert "&#" not in message["text"] and "&amp;" not in message["text"], message["text"]
     assert "4111" not in json.dumps(state()) and "7391" not in json.dumps(state()), "a secret left the service"
     assert state()["tickets"] == {}, "saved before approval"
     tap(message, "Approve")
@@ -135,11 +138,18 @@ def test_n8n_down_then_back():
     subprocess.run([*COMPOSE, "stop", "n8n"], capture_output=True, check=True)
     submit("Gio Yu", "gio@example.com", "transfer while n8n is down")
     make_old()
-    subprocess.run([*COMPOSE, "start", "n8n"], capture_output=True, check=True)
+    subprocess.run([*COMPOSE, "up", "-d"], capture_output=True, check=True)
     wait_for("the message after n8n is back", lambda: message_about("gio@example.com"), seconds=100)
     # A question asked before the restart can still be answered.
     tap(message_about("ely@example.com"), "Approve")
     wait_for("the ticket", lambda: "ely@example.com" in state()["contacts"])
+
+
+def test_starting_twice_is_harmless():
+    subprocess.run([*COMPOSE, "up", "-d"], capture_output=True, check=True)
+    submit("Hana Ong", "hana@example.com", "transfer after a second start")
+    tap(wait_for("the message", lambda: message_about("hana@example.com")), "Approve")
+    wait_for("the ticket", lambda: "hana@example.com" in state()["contacts"])
 
 
 def test_daily_check_arrives():

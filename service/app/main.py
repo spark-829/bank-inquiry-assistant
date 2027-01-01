@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import cards, config, db, pages, report
 from .extract import Extraction, extract
-from .redact import redact
+from .redact import one_line, redact
 
 
 @asynccontextmanager
@@ -62,16 +62,17 @@ def receive(inquiry: Inquiry) -> str:
     start = time.monotonic()
     # Hide first, cut second. The other way round could cut a card number in half and leave it readable.
     body, hidden = redact(inquiry.message)
-    name, _ = redact(inquiry.full_name)
-    if not body.strip() or not name.strip():
+    name = one_line(redact(inquiry.full_name)[0])
+    if "card" in redact(inquiry.email)[1]:
+        raise HTTPException(422, "the email holds a card number")
+    if not body.strip() or not name:
         raise HTTPException(422, "the message or name is empty")
     if db.one("select count(*) as n from messages where created_at > now() - interval '1 hour'"
               )["n"] >= config.MAX_MESSAGES_PER_HOUR:
         raise HTTPException(429, "too many messages this hour")
-    message_id, new = db.save_message(inquiry.channel, name.strip()[:200], inquiry.email,
+    message_id, new = db.save_message(inquiry.channel, name[:200], inquiry.email,
                                       body.strip()[:MAX_SAVED_CHARS], hidden)
-    if new:
-        db.log_step(message_id, "hide_and_save", duration_ms=_ms(start))
+    db.log_step(message_id, "hide_and_save" if new else "repeat_ignored", duration_ms=_ms(start))
     return message_id
 
 
@@ -125,27 +126,29 @@ def sort_now(message_id: UUID) -> dict:
     if not db.one("select 1 as found from messages where id = %s", message_id):
         raise HTTPException(404, "unknown message")
     sorted_now = sort_message(str(message_id))
+    # Empty if another call is sorting this message right now.
     details = db.one("select topic, urgency, full_name, email, transaction_ref, amount, currency, transaction_date, "
                      "summary, missing_info, needs_review from extractions where message_id = %s", message_id)
     return {"message_id": str(message_id), "duplicate": not sorted_now, "details": details}
 
 
 def sort_message(message_id: str) -> bool:
-    """Runs the AI once per message. Returns False if it was already done."""
-    with db.only_one_at_a_time(message_id):
-        row = db.one("select status, body_redacted from messages where id = %s", message_id)
-        if row["status"] != "received":
-            return False
-        start = time.monotonic()
-        result, usage, error = extract(row["body_redacted"])
-        db.log_step(message_id, "extract", "failed" if error else "ok", _ms(start), usage.tokens_in, usage.tokens_out,
-                    usage.cost_usd, error)
-        columns = list(Extraction.model_fields)
-        db.one(f"insert into extractions (message_id, needs_review, model, {', '.join(columns)}) "
-               f"values (%s, %s, %s, {', '.join(['%s'] * len(columns))}) on conflict (message_id) do nothing",
-               message_id, error is not None, config.AI_MODEL, *[getattr(result, c) for c in columns])
-        db.one("update messages set status = 'triaged' where id = %s and status = 'received'", message_id)
-        return True
+    """Runs the AI once per message. Returns False if it is already done, or being done right now."""
+    row = db.one("update messages set sort_expires_at = now() + interval '3 minutes' where id = %s "
+                 "and status = 'received' and (sort_expires_at is null or sort_expires_at < now()) "
+                 "returning body_redacted", message_id)
+    if not row:
+        return False
+    start = time.monotonic()
+    result, usage, error = extract(row["body_redacted"])
+    db.log_step(message_id, "extract", "failed" if error else "ok", _ms(start), usage.tokens_in, usage.tokens_out,
+                usage.cost_usd, error)
+    columns = list(Extraction.model_fields)
+    db.one(f"insert into extractions (message_id, needs_review, model, {', '.join(columns)}) "
+           f"values (%s, %s, %s, {', '.join(['%s'] * len(columns))}) on conflict (message_id) do nothing",
+           message_id, error is not None, config.AI_MODEL, *[getattr(result, c) for c in columns])
+    db.one("update messages set status = 'triaged' where id = %s and status = 'received'", message_id)
+    return True
 
 
 # --- 2. Ask a person ----------------------------------------------------------------------------
@@ -160,7 +163,7 @@ def ask(message_id: UUID) -> dict:
     """Gives n8n the Telegram text. Only one caller gets it, so Vic is never asked twice at the same time."""
     row = db.one(MESSAGE_WITH_DETAILS, message_id)
     if not row:
-        raise HTTPException(404, "unknown message")
+        return {"ask": False}  # not sorted yet, the sweep comes back for it
     if row["times_asked"] >= 3:
         wait = config.REMIND_LATER_MINUTES
     else:
@@ -177,6 +180,7 @@ def ask(message_id: UUID) -> dict:
     db.log_step(message_id, "find_transaction", duration_ms=_ms(start))
     db.log_step(message_id, "ask_person")
     return {"ask": True, "message_id": str(message_id), "chat_id": config.TELEGRAM_CHAT_ID, "wait_minutes": wait,
+            "ask_number": row["times_asked"] + 1,
             "text": cards.approval_text(row, found)}
 
 
@@ -195,13 +199,16 @@ def ask_failed(message_id: UUID, body: AskFailed) -> dict:
 
 class Decision(BaseModel):
     approved: bool | None  # None means nobody answered in time
+    ask_number: int | None = None
 
 
 @app.post("/messages/{message_id}/decision", dependencies=private)
 def decide(message_id: UUID, body: Decision) -> dict:
     if body.approved is None:
         # Never decide for the person. Clear the timer, and the sweep sends a reminder.
-        db.one("update messages set ask_expires_at = null where id = %s and status = 'waiting'", message_id)
+        # If a newer question is already out, leave its timer alone.
+        db.one("update messages set ask_expires_at = null where id = %s and status = 'waiting' "
+               "and times_asked = coalesce(%s, times_asked)", message_id, body.ask_number)
         return {"save": False, "decision": None}
     wanted = "approved" if body.approved else "rejected"
     with db.pool.connection() as conn, conn.transaction():
@@ -285,9 +292,12 @@ def save_failed(message_id: UUID, body: SaveFailed) -> dict:
 def sweep() -> list[dict]:
     """n8n calls this every five minutes. Returns the messages that need a next step."""
     unsorted = [r["id"] for r in db.many("select id from messages where status = 'received' "
-                                         "and created_at < now() - interval '3 minutes' order by created_at limit 5")]
+                                         "and created_at < now() - interval '3 minutes' order by created_at limit 3")]
     for message_id in unsorted:
-        sort_message(str(message_id))
+        try:
+            sort_message(str(message_id))
+        except Exception as e:  # one bad message must not hold up the others
+            db.log_step(str(message_id), "extract", "failed", error=type(e).__name__)
     # Urgent first. Only messages whose first ask never went out, or whose wait ran out.
     to_ask = db.many("""
         select m.id from messages m join extractions e on e.message_id = m.id

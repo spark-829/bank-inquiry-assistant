@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from pathlib import Path
 
 import psycopg
@@ -19,7 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import ai, seed  # noqa: E402
 from app.main import app  # noqa: E402
 
-TABLES = "messages, extractions, approvals, crm_links, step_log"
+TABLES = "messages, extractions, approvals, crm_links, step_log, audit_marks"
 
 
 @pytest.fixture(scope="session")
@@ -53,10 +54,11 @@ class FakeAi:
 
     def __init__(self):
         self.answers, self.seen = [], []
-        self.default = answer()
+        self.default, self.delay = answer(), 0
 
     def __call__(self, system, user):
         self.seen.append(system + user)
+        time.sleep(self.delay)
         reply = self.answers.pop(0) if self.answers else self.default
         if isinstance(reply, Exception):
             raise reply

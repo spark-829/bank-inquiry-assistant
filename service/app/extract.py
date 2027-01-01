@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from . import ai, config, rules
-from .redact import redact
+from .redact import one_line, redact
 
 Topic = Literal["card", "transfer_or_payment", "cash_in_or_withdrawal", "fees_and_exchange", "login_and_verification",
                 "fraud_or_lost_card", "account_details", "loan_or_new_product", "other"]
@@ -35,6 +35,12 @@ class Extraction(BaseModel):
     @classmethod
     def empty_is_none(cls, value):
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("full_name", "email", "transaction_ref", "summary", "missing_info")
+    @classmethod
+    def plain_single_lines(cls, value):
+        # The AI repeats customer text, so its words get the same cleaning.
+        return [one_line(v) for v in value] if isinstance(value, list) else value and one_line(value)
 
 
 SYSTEM_PROMPT = f"""You sort customer messages for a mobile bank. You never reply to the customer.

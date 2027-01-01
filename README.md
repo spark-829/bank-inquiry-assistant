@@ -51,6 +51,8 @@ You need Docker, a [DeepSeek key](https://platform.deepseek.com/api_keys) with a
 
 The Approve and Reject buttons open on the PC that runs this, so use Telegram on that PC. Tapping them on a phone does nothing.
 
+Each start loads the workflows from this folder again. If you change one in n8n, export it here first or the change is lost.
+
 To see how the AI sorts the 20 practice messages (needs the DeepSeek key, costs well under a cent by our estimate):
 
 ```
@@ -90,4 +92,4 @@ The first set tests the Python service against a real Postgres. The second start
 2. Run `alter role inquiry_app login password 'a long random password';`
 3. In `.env`, delete the `COMPOSE_PROFILES` line and set `DATABASE_URL`. Use the session pooler address, with the user name `inquiry_app.YOUR_PROJECT_REF`.
 
-Keep the `inquiry` schema out of the API settings. The role can only use this one schema.
+Keep the `inquiry` schema out of the API settings. The role gets rights on this schema only, on top of the few that every Postgres role has. This setup has not been tried against Supabase yet.

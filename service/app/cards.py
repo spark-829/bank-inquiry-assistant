@@ -4,9 +4,13 @@ MARK = {"urgent": "🔴 URGENT", "soon": "🟠 Soon", "normal": "🟢 Normal"}
 PRIORITY = {"urgent": "HIGH", "soon": "MEDIUM", "normal": "LOW"}
 
 
+# n8n turns a typed \\n or <br> into a line break, and quotes and & into codes like &amp;. Look-alikes stay as they are.
+_LOOK_ALIKES = str.maketrans({"\\": "∖", "<": "‹", ">": "›", "&": "＆", "'": "’", '"': "”"})
+
+
 def _plain(text: object) -> str:
-    """Stops customer text from being read as Telegram formatting."""
-    text = str(text)
+    """Stops customer text from making its own lines or formatting on the card."""
+    text = " ".join(str(text).translate(_LOOK_ALIKES).split())
     for symbol in "_*`[":
         text = text.replace(symbol, "\\" + symbol)
     return text
@@ -52,7 +56,10 @@ def approval_text(row: dict, found: dict | None) -> str:
         "Customer wrote:",
     ]
     # The bar on each line shows where the customer's words start, so they can't pass as one of the lines above.
-    lines += ["│ " + _plain(line) for line in _cut(row["body_redacted"], 1500).splitlines()[:40]]
+    body = _cut(row["body_redacted"], 1500).splitlines()
+    lines += ["│ " + _plain(line) for line in body[:40]]
+    if len(body) > 40:
+        lines.append(f"⚠️ {len(body) - 40} more lines are not shown here")
     lines += ["", "Approve = save to HubSpot. Reject = save nothing there. No reply goes to the customer."]
     return "\n".join(lines)
 

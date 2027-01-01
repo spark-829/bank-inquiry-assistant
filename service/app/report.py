@@ -39,14 +39,32 @@ def _compare(total: int | None, tickets: list[dict]) -> list[str]:
     return problems
 
 
+def _missing_log_rows() -> list[str]:
+    """The chain alone can't show that the newest rows were deleted. These two checks can."""
+    problems = []
+    mark = db.one("select step_id, hash from audit_marks order by id desc limit 1")
+    if mark and not db.one("select 1 as same from step_log where id = %s and hash = %s", mark["step_id"], mark["hash"]):
+        problems.append(f"Audit log entry {mark['step_id']} was there at the last check and is now gone or different")
+    unlogged = db.one("""
+        select count(*) as n from messages m where not exists (
+            select 1 from step_log s where s.message_id = m.id and s.step = 'hide_and_save')
+          or exists (select 1 from approvals a where a.message_id = m.id and not exists (
+            select 1 from step_log s where s.message_id = m.id and s.step = 'person_' || a.decision))""")["n"]
+    if unlogged:
+        problems.append(f"{unlogged} messages have no log entry for being received or decided")
+    return problems
+
+
 def write(total: int | None, tickets: list[dict], error: str | None) -> tuple[bool, str]:
     problems = [f"HubSpot could not be checked: {error[:200]}"] if error else _compare(total, tickets)
     breaks = db.many("select id, problem from audit_breaks() order by id limit 5")
     problems += [f"Audit log entry {b['id']}: {b['problem']}" for b in breaks]
+    problems += _missing_log_rows()
     open_work = db.one("""
-        select count(*) filter (where status = 'approved' and next_save_at < now() - interval '1 hour') as stuck,
-               count(*) filter (where status in ('received', 'triaged', 'waiting')
-                                and created_at < now() - interval '1 day') as waiting from messages""")
+        select count(*) filter (where m.status = 'approved' and a.decided_at < now() - interval '1 hour') as stuck,
+               count(*) filter (where m.status in ('received', 'triaged', 'waiting')
+                                and m.created_at < now() - interval '1 day') as waiting
+        from messages m left join approvals a on a.message_id = m.id""")
     if open_work["stuck"]:
         problems.append(f"{open_work['stuck']} approved messages are still not in HubSpot")
     if open_work["waiting"]:
@@ -56,13 +74,13 @@ def write(total: int | None, tickets: list[dict], error: str | None) -> tuple[bo
                (select count(*) from crm_links where saved_at > now() - interval '1 day') as saved,
                (select count(*) from step_log where status = 'failed' and created_at > now() - interval '1 day') as failed,
                (select coalesce(sum(cost_usd), 0) from step_log where created_at > now() - interval '1 day') as cost""")
+    db.log_step(None, "daily_check", "failed" if problems else "ok", error="; ".join(problems) or None)
     last = db.one("select id, hash from step_log order by id desc limit 1")
+    db.one("insert into audit_marks (step_id, hash) values (%s, %s)", last["id"], last["hash"])
     lines = ["✅ Daily check: everything matches" if not problems else f"🔴 Daily check: {len(problems)} to look at"]
     lines += [f"- {p}" for p in problems]
     lines += ["", f"Last 24 hours: {day['received']} received, {day['saved']} saved to HubSpot, "
                   f"{day['failed']} failed steps, AI cost ${day['cost']:.4f}"]
-    if last:
-        # Kept in Telegram, outside the database, so even rewriting the whole log could be noticed.
-        lines.append(f"Audit log: {last['id']} entries, fingerprint {last['hash'][:16]}")
-    db.log_step(None, "daily_check", "failed" if problems else "ok", error="; ".join(problems) or None)
+    # Kept in Telegram, outside the database, so even rewriting the whole log could be noticed.
+    lines.append(f"Audit log: {last['id']} entries, fingerprint {last['hash'][:16]}")
     return not problems, html_safe("\n".join(lines))

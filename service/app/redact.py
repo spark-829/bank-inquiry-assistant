@@ -5,39 +5,67 @@ It hides too much on purpose. Losing an amount is a small problem, leaking a cod
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable
 
 CARD, CODE, PASSWORD = "[CARD NUMBER HIDDEN]", "[CODE HIDDEN]", "[PASSWORD HIDDEN]"
 
-# Zero-width characters, and the private-use characters this module uses as markers.
-_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff\ue000-\uf8ff]")
+
+def clean(text: str) -> str:
+    """Turns look-alike characters into normal ones, and drops invisible ones that could hide a number."""
+    text = unicodedata.normalize("NFKC", text)
+    # Cc control, Cf invisible, Cs broken, Co private use. The rest are the marks that make digit emojis.
+    return "".join(c for c in text if c in "\n\t" or not (
+        unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co") or c == "\u20e3" or "\ufe00" <= c <= "\ufe0f"))
+
+
+def one_line(text: str) -> str:
+    return " ".join(clean(text).split())
+
+
+# --- Things worth keeping ---
 _REF = re.compile(r"\bTXN[- ]?(?=[A-Z]*\d)[A-Z0-9]{8}\b", re.I)
-# 13 or more digits, with up to three spaces, dots or dashes between them.
-_CARD = re.compile(r"(?<!\d)\d(?:[\s.\-\u2010-\u2015]{0,3}\d){12,}")
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _DATE = re.compile(
-    rf"\b(?:\d{{4}}-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}[/-]\d{{1,2}}[/-]\d{{4}}"
-    rf"|{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+20\d\d|\d{{1,2}}\s+{_MONTH}\s+20\d\d)\b", re.I)
+    rf"(?<![\d/-])(?:20\d\d-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}[/-]\d{{1,2}}[/-]20\d\d)(?![\d/-])"
+    rf"|\b(?:{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+20\d\d|\d{{1,2}}\s+{_MONTH}\s+20\d\d)\b", re.I)
+_PHONE = re.compile(r"(?<![\d+])(?:\+?63[ -]?|0)9\d\d[ -]?\d{3}[ -]?\d{4}(?!\d)(?![ -]\d{4}\b)")
+_MARK = r"(?:₱|\$|€|(?<![a-z])(?:php|usd|eur|pesos?)\.?)"
 _MONEY = re.compile(
-    r"(?:(?:₱|\$|€|(?<!\w)(?:php|usd|eur|peso|pesos)\.?)\s?\d[\d,]*(?:\.\d{1,2})?"
-    r"|(?<!\w)P\d[\d,]*(?:\.\d{1,2})?"
-    r"|(?<![\d,.])\d[\d,]*(?:\.\d{1,2})?\s?(?:pesos?|php|usd|dollars?|piso)\b"
-    r"|(?<![\d,.])\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?(?!\d)|(?<![\d,.])\d+\.\d{2}(?!\d))", re.I)
+    rf"{_MARK}\s?\d[\d,]*(?:\.\d{{1,2}})?(?!\d)|(?<!\w)P\d[\d,]*(?:\.\d{{1,2}})?(?!\d)"
+    r"|(?<![\d,.])\d[\d,]*(?:\.\d{1,2})?\s?(?:pesos?|php|usd|dollars?|piso)\b(?!\s?\d)"
+    r"|(?<![\d,.])\d[\d,]*\.\d{2}(?![\d.])", re.I)
+_GROUPED = re.compile(r"(?<![\d,.])\d{1,3}(?:,\d{3})+(?![\d,])")  # 150,000 with no currency
+
+# --- Things to hide ---
+# 13 or more digits with a little space or punctuation between them.
+_CARD = re.compile(r"(?<!\d)\d(?:[\s.\-\u2010-\u2015]{0,4}\d){12,}|(?<!\d)\d(?:[\s.,/_*|:;~+\-\u2010-\u2015]{0,4}\d){12,18}(?!\d)")
+_PIN_WORD = r"(?:m?pin(?:\s?codes?)?s?|p\.\s?i\.\s?n\.?|otps?|o\.\s?t\.\s?p\.?|cvv2?|cvc2?|pass\s?codes?|codes?)"
 _SECRET_WORD = re.compile(
-    r"\b(?:m?pins?|otps?|cvv2?|cvc2?|codes?|pass\s?codes?|passwords?|one[- ]time|verification|security number)(?![a-z])"
-    r"|(?:m?pin|otp|cvv|cvc|code)(?=\d)", re.I)
-_CODE_NEAR_WORD = re.compile(r"(?<!\d)\d(?:[ \-]?\d){2,}(?!\d)")
+    rf"(?<![a-z]){_PIN_WORD}(?![a-z])|\bpasswords?\b|\bone[- ]time\b|\bverification\b|\bsecurity number\b"
+    r"|\bdigits?\b|\bt(?:in|i-?ne)e?xt\b|\btexted\b", re.I)
+# A number soon after the word, with no currency in between: "OTP 482913 PHP 5000" gives the code, then the amount.
+_CODE_AFTER_WORD = re.compile(
+    rf"(?P<lead>(?<![a-z]){_PIN_WORD}(?![a-z])(?:(?!{_MARK})[^\d\n]){{0,25}}?)\d(?:[ ,\-]?\d){{2,7}}(?![\d])", re.I)
+_CODE = re.compile(r"(?<!\d)\d(?:[ ,\-]?\d){2,}(?!\d)")
 _SIX_DIGITS = re.compile(r"(?<!\w)\d{3}[ \-]?\d{3}(?!\w)")
-_WORD_DIGITS = ("zero|oh|one|two|three|four|five|six|seven|eight|nine"
-                "|isa|dalawa|tatlo|apat|lima|anim|pito|walo|siyam")
-_SPELLED = re.compile(rf"\b(?:{_WORD_DIGITS})(?:[\s,\-]+(?:{_WORD_DIGITS})){{3,}}\b", re.I)
+_DIGIT_WORD = ("(?:zero|oh|one|two|three|four|five|six|seven|eight|nine"
+               "|sero|isa|dalawa|tatlo|apat|lima|anim|pito|walo|siyam"
+               "|cero|uno|dos|tres|[kq]u?[uw]?atro|cuatro|singko|cinco|sais|seis|s[iy]i?[ey]te|otso|ocho|nu[ew]e?[bv]e)")
+_SPELLED = re.compile(rf"\b{_DIGIT_WORD}(?:[\s,.\-]+{_DIGIT_WORD}){{3,}}\b", re.I)
+# (?>...) means no second guessing: the linking words can't be taken for the password itself.
+_LINK = r"(?>(?:\s*(?:\b(?:ko|po|is|was|ay|now|yung|ang)\b|[:=\-]))*\s*[\"'“]?)"
 _NOT_A_PASSWORD = ("not|no|wrong|incorrect|invalid|expired|being|still|blocked|locked|always|never|now|too|gone|changed"
                    "|rejected|required|correct|forgotten|lost|hacked|stolen|asking|what|why|the|a|an|my|and|but|or|to|for"
                    "|reset|saved|weak|strong|different|same|working|hindi|mali|ayaw|nakalimutan|failing|failed|showing"
-                   "|safe|secure|compromised|known|needed|very|also|already|just|unable|that|this|it|in|on|ok|okay")
-_PASSWORD = re.compile(
-    r"(?P<lead>\b(?:password|passcode|passphrase|mpin|pin|otp)\b(?:\s+(?:ko|ko\s+po|po))?\s*(?:is|was|ay|=|:)\s*[\"'“]?)"
-    rf"(?!(?:{_NOT_A_PASSWORD})\b)(?!\[)(?P<secret>[^\s\"'”]+)", re.I)
+                   "|safe|secure|compromised|known|needed|very|also|already|just|unable|that|this|it|in|on|ok|okay"
+                   "|delayed|missing|pa|na|daw|raw|ba|kasi|when|if|because|so|from|with|please")
+# "password is Sunshine", "pw: hunter2". The word after "is" or ":" is the password unless it is ordinary English.
+_PASSWORD_IS = re.compile(
+    rf"(?P<lead>\b(?:passwords?|passphrase|pass|pw|pwd)\b(?=[^\n]{{0,15}}(?:\bis\b|\bwas\b|\bay\b|[:=])){_LINK})"
+    rf"(?<=[\s:=\"'“\-])(?!(?:{_NOT_A_PASSWORD})\b)(?!\[)(?P<secret>[^\s\"'”]+)", re.I)
+# "my password Sunshine88", "the password I gave was Sunshine88": letters and digits together, soon after the word.
+_PASSWORD_NEAR = re.compile(
+    r"(?P<lead>\b(?:passwords?|passphrase|pw|pwd)\b(?:[^\w\n\ue000-\uf8ff]+[a-z']+){0,4}[^\w\n\ue000-\uf8ff]+)"
+    r"(?P<secret>(?=[^\s]*\d)(?=[^\s]*[a-z])[^\s\ue000-\uf8ff]{5,})", re.I)
 
 
 def redact(text: str) -> tuple[str, dict[str, int]]:
@@ -45,31 +73,39 @@ def redact(text: str) -> tuple[str, dict[str, int]]:
     counts: Counter[str] = Counter()
     kept: list[str] = []
 
-    def hide(kind: str, placeholder: str) -> Callable[[re.Match], str]:
+    def hide(pattern: re.Pattern, kind: str, placeholder: str) -> None:
+        nonlocal text
+
         def replace(match: re.Match) -> str:
             counts[kind] += 1
-            return placeholder
-        return replace
+            return (match.groupdict().get("lead") or "") + placeholder
+        text = pattern.sub(replace, text)
 
-    def hide_after_is(match: re.Match) -> str:
-        # "my OTP is 482913" holds a code, "my password is abc" holds a password.
-        kind, placeholder = ("code", CODE) if match["secret"][0].isdigit() else ("password", PASSWORD)
-        return match["lead"] + hide(kind, placeholder)(match)
+    def keep(pattern: re.Pattern) -> None:
+        # Swap each match for one private-use character, so later rules can't touch it.
+        nonlocal text
 
-    def keep(match: re.Match) -> str:
-        # Swap the match for one marker character, so later rules can't touch it.
-        if len(kept) >= 6000:
-            return match.group()
-        kept.append(match.group())
-        return chr(0xE000 + len(kept) - 1)
+        def replace(match: re.Match) -> str:
+            if len(kept) >= 6000:
+                return match.group()
+            kept.append(match.group())
+            return chr(0xE000 + len(kept) - 1)
+        text = pattern.sub(replace, text)
 
-    text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
-    text = _REF.sub(keep, text)
-    text = _CARD.sub(hide("card", CARD), text)
-    text = _DATE.sub(keep, text)
-    text = _MONEY.sub(keep, text)
-    text = _PASSWORD.sub(hide_after_is, text)
-    text = _SPELLED.sub(hide("code", CODE), text)
-    text = (_CODE_NEAR_WORD if _SECRET_WORD.search(text) else _SIX_DIGITS).sub(hide("code", CODE), text)
-    text = re.sub("[\ue000-\uf8ff]", lambda m: kept[ord(m.group()) - 0xE000], text)
-    return text, dict(counts)
+    text = clean(text)
+    keep(_REF)
+    keep(_DATE)
+    keep(_PHONE)
+    hide(_CARD, "card", CARD)
+    hide(_PASSWORD_IS, "password", PASSWORD)
+    hide(_PASSWORD_NEAR, "password", PASSWORD)
+    hide(_SPELLED, "code", CODE)
+    if _SECRET_WORD.search(text):
+        hide(_CODE_AFTER_WORD, "code", CODE)
+        keep(_MONEY)
+        hide(_CODE, "code", CODE)
+    else:
+        keep(_MONEY)
+        keep(_GROUPED)
+        hide(_SIX_DIGITS, "code", CODE)
+    return re.sub("[\ue000-\uf8ff]", lambda m: kept[ord(m.group()) - 0xE000], text), dict(counts)

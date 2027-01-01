@@ -1,7 +1,6 @@
 """Every database query in one place."""
 import hashlib
 import re
-from contextlib import contextmanager
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -26,25 +25,19 @@ def many(sql: str, *args) -> list[dict]:
 
 
 def save_message(channel: str, name: str, email: str, body: str, hidden: dict) -> tuple[str, bool]:
-    """Saves a message once. Returns its id, and False if this person already sent the same text."""
+    """Saves a message. Returns its id, and False if this person already sent the same text in the last day."""
     words = re.sub(r"\s+", " ", body).strip().lower()
     key = hashlib.sha256("\n".join([channel, email.lower(), words]).encode()).hexdigest()
-    new = one("insert into messages (dedupe_key, channel, sender_name, sender_email, body_redacted, hidden) "
-              "values (%s, %s, %s, %s, %s, %s) on conflict (dedupe_key) do nothing returning id",
-              key, channel, name, email, body, Jsonb(hidden))
-    row = new or one("select id from messages where dedupe_key = %s", key)
-    return str(row["id"]), new is not None
-
-
-@contextmanager
-def only_one_at_a_time(message_id: str):
-    """Two copies of the same form can arrive together. The second waits here until the first is done."""
-    with pool.connection() as conn:
-        conn.execute("select pg_advisory_lock(hashtextextended(%s, 0))", [message_id])
-        try:
-            yield
-        finally:
-            conn.execute("select pg_advisory_unlock(hashtextextended(%s, 0))", [message_id])
+    with pool.connection() as conn, conn.transaction():
+        # Two copies of the same form can arrive together. The second waits here until the first is saved.
+        conn.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", [key])
+        old = conn.execute("select id from messages where dedupe_key = %s and created_at > now() - interval '1 day' "
+                           "order by created_at desc limit 1", [key]).fetchone()
+        new = None if old else conn.execute(
+            "insert into messages (dedupe_key, channel, sender_name, sender_email, body_redacted, hidden) "
+            "values (%s, %s, %s, %s, %s, %s) returning id",
+            [key, channel, name, email, body, Jsonb(hidden)]).fetchone()
+    return str((old or new)["id"]), old is None
 
 
 def find_transaction(ref: str | None) -> dict | None:

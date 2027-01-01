@@ -27,7 +27,7 @@ create index if not exists transactions_customer_idx on inquiry.transactions (cu
 -- One row per customer message. Only the text with secrets hidden is stored.
 create table if not exists inquiry.messages (
   id                uuid primary key default gen_random_uuid(),
-  dedupe_key        text not null unique,
+  dedupe_key        text not null,
   channel           text not null,
   sender_name       text not null,
   sender_email      text not null,
@@ -35,12 +35,14 @@ create table if not exists inquiry.messages (
   hidden            jsonb not null default '{}',
   status            text not null default 'received'
                     check (status in ('received', 'triaged', 'waiting', 'approved', 'rejected', 'saved')),
+  sort_expires_at   timestamptz,
   ask_expires_at    timestamptz,
   times_asked       integer not null default 0,
   save_failures     integer not null default 0,
   next_save_at      timestamptz,
   created_at        timestamptz not null default now()
 );
+create index if not exists messages_dedupe_idx on inquiry.messages (dedupe_key, created_at);
 create index if not exists messages_open_idx on inquiry.messages (status) where status not in ('rejected', 'saved');
 
 -- What the AI pulled out, after it passed the schema check.
@@ -131,6 +133,14 @@ language sql stable set search_path = '' as $$
   where x.hash <> x.real_hash or x.prev_hash <> x.before_hash or x.id <> x.before_id + 1
 $$;
 
+-- The last log row seen by each daily check. If that row is later gone or different, the log was cut or rewritten.
+create table if not exists inquiry.audit_marks (
+  id         bigint generated always as identity primary key,
+  step_id    bigint not null,
+  hash       text not null,
+  created_at timestamptz not null default now()
+);
+
 -- The Python service signs in as this role. It can't log in until a password is set by hand.
 do $$
 begin
@@ -142,12 +152,12 @@ end $$;
 grant usage on schema inquiry to inquiry_app;
 grant select, insert on all tables in schema inquiry to inquiry_app;
 grant execute on function inquiry.audit_breaks() to inquiry_app;
-grant update (status, ask_expires_at, times_asked, save_failures, next_save_at) on inquiry.messages to inquiry_app;
+grant update (status, sort_expires_at, ask_expires_at, times_asked, save_failures, next_save_at) on inquiry.messages to inquiry_app;
 
 do $$
 declare t text;
 begin
-  foreach t in array array['customers', 'transactions', 'messages', 'extractions', 'approvals', 'crm_links', 'step_log']
+  foreach t in array array['customers', 'transactions', 'messages', 'extractions', 'approvals', 'crm_links', 'step_log', 'audit_marks']
   loop
     execute format('alter table inquiry.%I enable row level security', t);
     if not exists (select 1 from pg_policies where schemaname = 'inquiry' and tablename = t and policyname = 'service_only') then

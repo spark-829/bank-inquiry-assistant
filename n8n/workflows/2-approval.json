@@ -133,7 +133,7 @@
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ approved: $json.data?.approved ?? null }) }}",
+        "jsonBody": "={{ JSON.stringify({ approved: $json.data?.approved ?? null, ask_number: $('Get the Telegram text').item.json.ask_number }) }}",
         "options": {
           "timeout": 15000
         }
