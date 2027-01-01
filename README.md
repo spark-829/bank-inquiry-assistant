@@ -51,7 +51,7 @@ You need Docker, a [DeepSeek key](https://platform.deepseek.com/api_keys) with a
 
 The Approve and Reject buttons open on the PC that runs this, so use Telegram on that PC. Tapping them on a phone does nothing.
 
-Each start loads the workflows from this folder again. If you change one in n8n, export it here first or the change is lost.
+Each time n8n starts, it loads the workflows from this folder again. If you change one in n8n, export it here first or the change is lost.
 
 To see how the AI sorts the 20 practice messages (needs the DeepSeek key, costs well under a cent by our estimate):
 

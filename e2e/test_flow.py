@@ -145,8 +145,21 @@ def test_n8n_down_then_back():
     wait_for("the ticket", lambda: "ely@example.com" in state()["contacts"])
 
 
+def webhook_is_on():
+    """Without the token n8n answers 403. It answers 404 if the workflow is switched off."""
+    try:
+        fetch("http://127.0.0.1:5678/webhook/new-inquiry", b"")
+    except urllib.error.HTTPError as e:
+        return e.code == 403
+    return False
+
+
 def test_starting_twice_is_harmless():
-    subprocess.run([*COMPOSE, "up", "-d"], capture_output=True, check=True)
+    with subprocess.Popen([*COMPOSE, "up", "-d"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as start:
+        while start.poll() is None:
+            assert webhook_is_on(), "the workflows were switched off by the second start"
+            time.sleep(0.3)
+    assert start.returncode == 0 and webhook_is_on()
     submit("Hana Ong", "hana@example.com", "transfer after a second start")
     tap(wait_for("the message", lambda: message_about("hana@example.com")), "Approve")
     wait_for("the ticket", lambda: "hana@example.com" in state()["contacts"])

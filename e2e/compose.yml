@@ -15,6 +15,5 @@ services:
     depends_on: [mock]
   n8n:
     environment: { NODE_EXTRA_CA_CERTS: /certs/ca.pem }
-    volumes: ["./e2e/tmp:/certs:ro"]
-  n8n-setup:
-    volumes: ["./e2e/tmp/n8n:/setup:ro"]
+    volumes: ["./e2e/tmp:/certs:ro", "./e2e/tmp/n8n:/setup:ro"]
+

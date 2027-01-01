@@ -1,4 +1,5 @@
-// Loads the keys from .env and the workflows from this folder into n8n. Runs each time the stack starts.
+// Loads the keys from .env and the workflows from this folder into n8n. Runs each time n8n starts.
+// "node setup.js check" only looks for missing keys.
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 
@@ -8,6 +9,7 @@ if (missing.length) {
   console.error(`\nThese are empty in .env: ${missing.join(', ')}\nFill them in, then run docker compose up again.\n`);
   process.exit(1);
 }
+if (process.argv[2] === 'check') process.exit(0);
 const env = (name) => process.env[name].trim();
 
 const credentials = [
